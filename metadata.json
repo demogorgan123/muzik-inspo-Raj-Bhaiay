@@ -1,0 +1,6 @@
+{
+  "name": "Muzik",
+  "description": "Music player with dynamic glass themes, synced lyrics, custom playlists, and Android 10 scoped storage support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
