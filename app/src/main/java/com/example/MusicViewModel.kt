@@ -274,28 +274,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             activeCategoryList = playlist.filter { it.id in newSongIds }
         }
     }
-    init {
-        _playlist.value = loadSongStats(_playlist.value)
-        refreshDerivedLists()
-        
-        // Auto-load real storage songs if permission is already granted
-        val audioPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            android.Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        val isAudioGranted = androidx.core.content.ContextCompat.checkSelfPermission(
-            application,
-            audioPermission
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (isAudioGranted) {
-            loadSongsFromStorage(application)
-        } else {
-            analyzeSongVibes(forceRefresh = false)
-        }
-        fetchLyrics(currentSong)
-    }
-
     var isAnalyzingVibes by mutableStateOf(false)
         private set
     var vibeStatusMessage by mutableStateOf<String?>(null)
@@ -493,6 +471,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var currentlyLoadedSongId: String? = null
     private var progressJob: Job? = null
     private var collapseJob: Job? = null
+    private var lyricsJob: Job? = null
     private var isUiActive: Boolean = true
 
     fun setUiActive(active: Boolean) {
@@ -506,6 +485,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     var currentProgress by mutableStateOf(0f)
+    var currentPlaybackQueue by mutableStateOf<List<Song>>(emptyList())
 
     init {
         MusicPlayerController.onTogglePlayPause = {
@@ -618,12 +598,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     
     init {
-        androidx.core.content.ContextCompat.registerReceiver(
+        val noisyFilter = android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            androidx.core.content.ContextCompat.registerReceiver(
+                application,
+                becomingNoisyReceiver,
+                noisyFilter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        } else {
+            application.registerReceiver(becomingNoisyReceiver, noisyFilter)
+        }
+
+        // Run startup loading only after every delegated property and field is initialized
+        _playlist.value = loadSongStats(_playlist.value)
+        refreshDerivedLists()
+
+        val audioPermission = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            android.Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        val isAudioGranted = androidx.core.content.ContextCompat.checkSelfPermission(
             application,
-            becomingNoisyReceiver,
-            android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
-        )
+            audioPermission
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (isAudioGranted) {
+            loadSongsFromStorage(application)
+        } else {
+            analyzeSongVibes(forceRefresh = false)
+        }
+        fetchLyrics(currentSong)
     }
 
     private fun requestAudioFocus(): Boolean {
@@ -895,8 +900,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         playSong(target)
     }
 
-    var currentPlaybackQueue by mutableStateOf<List<Song>>(emptyList())
-
     fun selectSong(song: Song, contextQueue: List<Song>? = null) {
         if (contextQueue != null && contextQueue.isNotEmpty()) {
             currentPlaybackQueue = contextQueue
@@ -1053,8 +1056,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
-
-    private var lyricsJob: Job? = null
 
     private fun sanitizeTitle(title: String): String {
         var clean = title
