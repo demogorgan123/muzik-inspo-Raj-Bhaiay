@@ -23,6 +23,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -75,7 +80,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.with
 
 
 @OptIn(ExperimentalComposeUiApi::class, androidx.compose.animation.ExperimentalAnimationApi::class)
@@ -109,21 +113,6 @@ fun HomeScreen(viewModel: MusicViewModel) {
         isSearchActive = false
         searchQuery = ""
         focusManager.clearFocus()
-    }
-
-    var isExpandedByClick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-
-    androidx.compose.runtime.LaunchedEffect(viewModel.isPlaying, isExpandedByClick, viewModel.currentAppScreen) {
-        if (!viewModel.isPlaying && isExpandedByClick && viewModel.currentAppScreen == com.example.AppScreen.HOME) {
-            kotlinx.coroutines.delay(3000)
-            isExpandedByClick = false
-        }
-    }
-
-    androidx.compose.runtime.LaunchedEffect(viewModel.currentAppScreen, viewModel.isPlaying, viewModel.isStopped) {
-        if (viewModel.currentAppScreen == com.example.AppScreen.PLAYER && !viewModel.isPlaying && !viewModel.isStopped) {
-            isExpandedByClick = true
-        }
     }
 
     val dashboardScrollState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -497,63 +486,38 @@ fun HomeScreen(viewModel: MusicViewModel) {
                 }
             }
             
-            val isExpanded = viewModel.isPlaying || isExpandedByClick
-            
-            androidx.compose.animation.AnimatedContent(
-                targetState = isExpanded,
-                label = "CapsuleFade",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 28.dp, bottomEnd = 28.dp))
-                    .clickable(
-                        enabled = !isExpanded,
-                        onClick = { isExpandedByClick = true }
-                    ),
-                contentAlignment = Alignment.BottomCenter,
-                transitionSpec = {
-                    androidx.compose.animation.fadeIn(animationSpec = androidx.compose.animation.core.tween(400)) with
-                    androidx.compose.animation.fadeOut(animationSpec = androidx.compose.animation.core.tween(400)) using
-                    androidx.compose.animation.SizeTransform { _, _ ->
-                        androidx.compose.animation.core.spring(
-                            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioLowBouncy,
-                            stiffness = androidx.compose.animation.core.Spring.StiffnessLow
-                        )
-                    }
-                }
-            ) { expanded ->
-                if (expanded) {
-                    com.example.ui.components.SimpleBottomCapsule(
-                        viewModel = viewModel,
-                        modifier = Modifier
-                    )
-                } else {
-                    // Collapsed state (White Capsule look)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .let {
-                                if (theme.id == "liquid_glass") {
-                                    val liquidGlassColors = viewModel.getLiquidGlassColors(theme)
-                                    it.background(liquidGlassColors[2].copy(alpha = 0.5f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 28.dp, bottomEnd = 28.dp))
-                                } else {
-                                    it.background(theme.surface)
-                                }
-                            }
-                            .navigationBarsPadding()
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "CONTROLS",
-                            color = theme.mutedText,
-                            fontSize = 11.sp,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            letterSpacing = 2.sp
-                        )
-                    }
-                }
-            }
+            val homeCapsuleProgress by animateFloatAsState(
+                targetValue = if (viewModel.isCapsuleExpanded) 1f else 0f,
+                animationSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessLow),
+                label = "HomeCapsuleExpansion"
+            )
+            com.example.ui.components.ControlCapsule(
+                song = viewModel.currentSong,
+                isPlaying = viewModel.isPlaying,
+                accentColor = viewModel.getSongAccentColor(viewModel.currentSong),
+                onPlayPause = { viewModel.togglePlayPause() },
+                onShuffleToggle = { viewModel.shuffleEnabled = !viewModel.shuffleEnabled },
+                onRepeatToggle = { viewModel.repeatEnabled = !viewModel.repeatEnabled },
+                onNext = { viewModel.nextSong() },
+                onPrevious = { viewModel.previousSong() },
+                onStop = { viewModel.stopSong() },
+                shuffleEnabled = viewModel.shuffleEnabled,
+                repeatEnabled = viewModel.repeatEnabled,
+                transitionProgress = homeCapsuleProgress,
+                currentProgress = viewModel.currentProgress,
+                currentTimeString = viewModel.currentTimeString,
+                durationString = viewModel.durationString,
+                onSeek = { viewModel.seekTo(it) },
+                theme = theme,
+                onLyricsClick = { viewModel.currentAppScreen = AppScreen.LYRICS },
+                onToggleFavorite = { viewModel.toggleFavorite(viewModel.currentSong) },
+                onQueueClick = { viewModel.showQueueSheet = true },
+                onExpandToggle = {
+                    if (viewModel.isCapsuleExpanded) viewModel.collapseCapsule()
+                    else viewModel.expandCapsule()
+                },
+                onUserInteraction = { viewModel.resetCollapseTimer() }
+            )
         }
     } // close Column
 
@@ -691,7 +655,10 @@ fun HomeScreen(viewModel: MusicViewModel) {
                         .imePadding()
                         .padding(horizontal = 24.dp)
                         .padding(bottom = 24.dp)
-                        .pointerInput(Unit) { /* consume all touches so dismiss box below doesn't fire */ }
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null
+                        ) { /* consume taps so dismiss backdrop underneath does not fire */ }
                 ) {
                     // Live results (above search input bar)
                     if (searchQuery.isNotBlank()) {
@@ -726,7 +693,8 @@ fun HomeScreen(viewModel: MusicViewModel) {
                                             viewModel.selectSong(song, searchResults)
                                         },
                                         theme = theme,
-                                        dynamicAccentColor = viewModel.getSongAccentColor(song)
+                                        dynamicAccentColor = viewModel.getSongAccentColor(song),
+                                        isCurrent = song.id == viewModel.currentSong.id
                                     )
                                 }
                             }
@@ -823,6 +791,8 @@ fun BentoBoxSection(viewModel: MusicViewModel) {
                 .background(if (theme.id == "liquid_glass") liquidGlassColors[2].copy(alpha = 0.2f) else theme.accent1)
                 .let { if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp)) else it }
                 .clickable {
+                    viewModel.categoryOriginViewState = HomeViewState.DASHBOARD
+                    viewModel.activeCategoryPlaylistId = null
                     viewModel.activeCategoryTitle = "Your Favorites"
                     viewModel.activeCategoryList = viewModel.favoritesList
                     viewModel.homeViewState = HomeViewState.CATEGORY_LIST
@@ -869,7 +839,7 @@ fun BentoBoxSection(viewModel: MusicViewModel) {
                     Text("${viewModel.customPlaylists.size} Lists", color = theme.text, fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Icon(
-                    Icons.Filled.List,
+                    Icons.AutoMirrored.Filled.List,
                     contentDescription = null,
                     tint = theme.text.copy(alpha = 0.1f),
                     modifier = Modifier.size(60.dp).align(Alignment.CenterEnd).offset(x = 10.dp)
@@ -884,6 +854,8 @@ fun BentoBoxSection(viewModel: MusicViewModel) {
                     .background(if (theme.id == "liquid_glass") liquidGlassColors[0].copy(alpha = 0.2f) else theme.accent3)
                     .let { if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(24.dp)) else it }
                     .clickable {
+                        viewModel.categoryOriginViewState = HomeViewState.DASHBOARD
+                        viewModel.activeCategoryPlaylistId = null
                         viewModel.activeCategoryTitle = "Top Artists"
                         viewModel.activeCategoryList = viewModel.artistsList
                         viewModel.homeViewState = HomeViewState.CATEGORY_LIST
@@ -952,6 +924,8 @@ fun BentoBoxSection(viewModel: MusicViewModel) {
                                             .clip(RoundedCornerShape(16.dp))
                                             .background(theme.background)
                                             .clickable {
+                                                viewModel.categoryOriginViewState = HomeViewState.DASHBOARD
+                                                viewModel.activeCategoryPlaylistId = null
                                                 viewModel.activeCategoryTitle = "Category: $category"
                                                 viewModel.activeCategoryList = viewModel.playlist.filter { it.categories.contains(category) }
                                                 viewModel.homeViewState = HomeViewState.CATEGORY_LIST
@@ -976,8 +950,10 @@ fun CategoryListScreen(viewModel: MusicViewModel) {
     val bgColor = theme.background
     val textColor = theme.text
 
+    val backTarget = viewModel.categoryOriginViewState
     BackHandler(enabled = viewModel.homeViewState == HomeViewState.CATEGORY_LIST) {
-        viewModel.homeViewState = HomeViewState.DASHBOARD
+        viewModel.activeCategoryPlaylistId = null
+        viewModel.homeViewState = backTarget
     }
 
     Column(
@@ -992,8 +968,11 @@ fun CategoryListScreen(viewModel: MusicViewModel) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
         ) {
-            IconButton(onClick = { viewModel.homeViewState = HomeViewState.DASHBOARD }) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = textColor)
+            IconButton(onClick = {
+                viewModel.activeCategoryPlaylistId = null
+                viewModel.homeViewState = backTarget
+            }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textColor)
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
@@ -1003,10 +982,12 @@ fun CategoryListScreen(viewModel: MusicViewModel) {
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f)
             )
-            val isCustomPlaylist = viewModel.customPlaylists.any { it.name == viewModel.activeCategoryTitle }
-            if (isCustomPlaylist) {
-                IconButton(onClick = { 
-                    viewModel.playlistToEdit = viewModel.customPlaylists.find { it.name == viewModel.activeCategoryTitle }
+            val matchedPlaylist = viewModel.activeCategoryPlaylistId?.let { id ->
+                viewModel.customPlaylists.find { it.id == id }
+            }
+            if (matchedPlaylist != null) {
+                IconButton(onClick = {
+                    viewModel.playlistToEdit = matchedPlaylist
                     viewModel.homeViewState = HomeViewState.EDIT_PLAYLIST
                 }) {
                     Icon(Icons.Filled.Edit, contentDescription = "Edit Playlist", tint = textColor)
@@ -1029,7 +1010,8 @@ fun CategoryListScreen(viewModel: MusicViewModel) {
                         song = song,
                         onClick = { viewModel.selectSong(song, viewModel.activeCategoryList) },
                         theme = theme,
-                        dynamicAccentColor = viewModel.getSongAccentColor(song)
+                        dynamicAccentColor = viewModel.getSongAccentColor(song),
+                        isCurrent = song.id == viewModel.currentSong.id
                     )
                 }
             }
@@ -1038,51 +1020,6 @@ fun CategoryListScreen(viewModel: MusicViewModel) {
 }
 
 
-@Composable
-fun BottomNavigationBar(theme: ColorPalette, modifier: Modifier = Modifier) {
-    val navBg = if (theme.id == "liquid_glass") theme.surface else theme.surface.copy(alpha = 0.95f)
-    val activeItemBg = theme.text
-    val activeIconColor = theme.background
-    val inactiveIconColor = theme.mutedText
-
-    Row(
-        modifier = modifier
-            .height(64.dp)
-            .clip(RoundedCornerShape(32.dp))
-            .background(navBg)
-            .let { 
-                if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(32.dp)) else it 
-            }
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
-        // Home (Active)
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(24.dp))
-                .background(activeItemBg)
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.Home, contentDescription = "Home", tint = activeIconColor)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Home", color = activeIconColor, fontWeight = FontWeight.Bold)
-        }
-
-        Spacer(modifier = Modifier.width(8.dp))
-
-        IconButton(onClick = { /*TODO*/ }) {
-            Icon(Icons.Filled.Search, contentDescription = "Search", tint = inactiveIconColor)
-        }
-        IconButton(onClick = { /*TODO*/ }) {
-            Icon(Icons.Filled.CalendarToday, contentDescription = "Calendar", tint = inactiveIconColor)
-        }
-        IconButton(onClick = { /*TODO*/ }) {
-            Icon(Icons.Filled.Person, contentDescription = "Profile", tint = inactiveIconColor)
-        }
-    }
-}
 
 @Composable
 fun MorningSuggestionGridCard(
@@ -1235,12 +1172,15 @@ fun MorningSuggestionHorizontalCard(
             val patternColor = theme.background.copy(alpha = 0.08f)
             val path = androidx.compose.ui.graphics.Path()
             
+            if (size.width <= 0f) return@Canvas
+            val startX = (size.width * 0.45f).toInt()
+            val endX = size.width.toInt()
             // Draw 5 parallel horizontal sine waves
             for (w in 0..4) {
                 val yOffset = size.height * 0.25f + w * 12.dp.toPx()
                 path.reset()
                 path.moveTo(size.width * 0.45f, yOffset)
-                for (x in (size.width * 0.45f).toInt()..(size.width).toInt() step 5) {
+                for (x in startX..endX step 5) {
                     val y = yOffset + Math.sin((x * 0.03) + w).toFloat() * 5.dp.toPx()
                     path.lineTo(x.toFloat(), y)
                 }
@@ -1334,9 +1274,8 @@ fun SettingsPage(
     val initialPage = ThemePalettes.list.indexOfFirst { it.id == theme.id }.coerceAtLeast(0)
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { ThemePalettes.list.size })
     
-    // Dynamically apply selected theme on swipe transition completion
     LaunchedEffect(pagerState.currentPage) {
-        val targetPalette = ThemePalettes.list[pagerState.currentPage]
+        val targetPalette = ThemePalettes.list.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
         if (targetPalette.id != theme.id) {
             viewModel.selectPalette(targetPalette)
         }
@@ -1391,6 +1330,7 @@ fun SettingsPage(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .navigationBarsPadding()
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -1410,7 +1350,7 @@ fun SettingsPage(
 
                 ) {
                     Icon(
-                        imageVector = Icons.Default.ArrowBack,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
                         tint = theme.text,
                         modifier = Modifier.size(20.dp)
@@ -1488,7 +1428,7 @@ fun SettingsPage(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     pageSpacing = 12.dp
                 ) { page ->
-                    val palette = ThemePalettes.list[page]
+                    val palette = ThemePalettes.list.getOrNull(page) ?: return@HorizontalPager
                     val isCurrent = palette.id == theme.id
                     
                     // Card theme preview
@@ -1720,37 +1660,6 @@ fun SettingsPage(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "HIFI AUDIO ENGINE",
-                            color = theme.text,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = "Enables 32-bit floating point processing",
-                            color = theme.mutedText,
-                            fontSize = 11.sp
-                        )
-                    }
-                    var hifiEnabled by remember { mutableStateOf(true) }
-                    Switch(
-                        checked = hifiEnabled,
-                        onCheckedChange = { hifiEnabled = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = theme.background,
-                            checkedTrackColor = theme.accent1,
-                            uncheckedThumbColor = theme.mutedText,
-                            uncheckedTrackColor = theme.surface
-                        )
-                    )
-                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1778,7 +1687,7 @@ fun SettingsPage(
                             checkedThumbColor = theme.background,
                             checkedTrackColor = theme.accent1,
                             uncheckedThumbColor = theme.mutedText,
-                            uncheckedTrackColor = theme.surface
+                            uncheckedTrackColor = theme.mutedText.copy(alpha = 0.25f)
                         )
                     )
                 }
@@ -1820,7 +1729,7 @@ fun SettingsPage(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.RotateRight,
+                                imageVector = Icons.AutoMirrored.Filled.RotateRight,
                                 contentDescription = "Wheel Mode",
                                 tint = if (isWheel) theme.background else theme.text,
                                 modifier = Modifier.size(16.dp)
@@ -1835,7 +1744,7 @@ fun SettingsPage(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.List,
+                                imageVector = Icons.AutoMirrored.Filled.List,
                                 contentDescription = "List Mode",
                                 tint = if (!isWheel) theme.background else theme.text,
                                 modifier = Modifier.size(16.dp)
@@ -1881,7 +1790,7 @@ fun SettingsPage(
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Subject,
+                                imageVector = Icons.AutoMirrored.Filled.Subject,
                                 contentDescription = "Word by Word",
                                 tint = if (currentStyle == com.example.LyricsStyle.WORD_BY_WORD) theme.background else theme.text,
                                 modifier = Modifier.size(16.dp)
@@ -1955,7 +1864,7 @@ fun SettingsPage(
                         placeholder = { Text("/path/to/exclude...", color = theme.mutedText.copy(alpha = 0.5f), fontSize = 12.sp) },
                         modifier = Modifier
                             .weight(1f)
-                            .height(48.dp),
+                            .heightIn(min = 48.dp),
                         singleLine = true,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = theme.background,
@@ -2014,14 +1923,13 @@ fun SettingsPage(
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                                 )
                                 IconButton(
-                                    onClick = { viewModel.removeExcludedFolder(folderPath) },
-                                    modifier = Modifier.size(24.dp)
+                                    onClick = { viewModel.removeExcludedFolder(folderPath) }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "Remove",
+                                        contentDescription = "Remove excluded folder",
                                         tint = theme.accent3,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -2063,10 +1971,10 @@ fun SettingsPage(
                                 TextButton(
                                     onClick = { viewModel.addExcludedFolder(folderPath) },
                                     colors = ButtonDefaults.textButtonColors(contentColor = theme.accent1),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(28.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("EXCLUDE", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text("EXCLUDE", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -2182,16 +2090,17 @@ fun PlaylistsScreen(viewModel: MusicViewModel) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(32.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { viewModel.homeViewState = HomeViewState.DASHBOARD }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = textColor)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = textColor)
                 }
                 Text("Playlists", color = textColor, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                 IconButton(onClick = { viewModel.homeViewState = HomeViewState.CREATE_PLAYLIST }) {
@@ -2348,7 +2257,7 @@ fun PlaylistsScreen(viewModel: MusicViewModel) {
                                             modifier = Modifier.testTag("save_vibe_${vibe.id}")
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.PlaylistAdd,
+                                                imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
                                                 contentDescription = "Save ${vibe.displayName} playlist",
                                                 tint = if (count > 0) textColor else subTextColor.copy(alpha = 0.4f),
                                                 modifier = Modifier.size(20.dp)
@@ -2381,6 +2290,8 @@ fun PlaylistsScreen(viewModel: MusicViewModel) {
                             .background(theme.surface)
                             .let { if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)) else it }
                             .clickable {
+                                viewModel.categoryOriginViewState = HomeViewState.PLAYLISTS_OVERVIEW
+                                viewModel.activeCategoryPlaylistId = null
                                 viewModel.activeCategoryTitle = "All Songs"
                                 viewModel.activeCategoryList = viewModel.playlist
                                 viewModel.homeViewState = HomeViewState.CATEGORY_LIST
@@ -2397,7 +2308,7 @@ fun PlaylistsScreen(viewModel: MusicViewModel) {
                     }
                 }
 
-                items(viewModel.customPlaylists) { playlist ->
+                items(viewModel.customPlaylists, key = { it.id }) { playlist ->
                     val isAutoVibe = playlist.id.startsWith("auto_vibe_")
                     Row(
                         modifier = Modifier
@@ -2406,15 +2317,18 @@ fun PlaylistsScreen(viewModel: MusicViewModel) {
                             .background(theme.surface)
                             .let { if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(16.dp)) else it }
                             .clickable {
+                                val byId = viewModel.playlist.associateBy { it.id }
+                                viewModel.categoryOriginViewState = HomeViewState.PLAYLISTS_OVERVIEW
+                                viewModel.activeCategoryPlaylistId = playlist.id
                                 viewModel.activeCategoryTitle = playlist.name
-                                viewModel.activeCategoryList = viewModel.playlist.filter { it.id in playlist.songIds }
+                                viewModel.activeCategoryList = playlist.songIds.mapNotNull { byId[it] }
                                 viewModel.homeViewState = HomeViewState.CATEGORY_LIST
                             }
                             .padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (isAutoVibe) Icons.Default.AutoAwesome else Icons.Default.List,
+                            imageVector = if (isAutoVibe) Icons.Default.AutoAwesome else Icons.AutoMirrored.Filled.List,
                             contentDescription = null,
                             tint = theme.accent1,
                             modifier = Modifier.size(36.dp)
@@ -2470,19 +2384,18 @@ fun CreatePlaylistScreen(viewModel: MusicViewModel) {
         viewModel.homeViewState = HomeViewState.PLAYLISTS_OVERVIEW
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(theme.background)) {
+    Box(modifier = Modifier.fillMaxSize().background(theme.background).statusBarsPadding().navigationBarsPadding()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(32.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { viewModel.homeViewState = HomeViewState.PLAYLISTS_OVERVIEW }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = theme.text)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = theme.text)
                 }
                 Text("New Playlist", color = theme.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
             }
@@ -2513,7 +2426,7 @@ fun CreatePlaylistScreen(viewModel: MusicViewModel) {
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 140.dp) // space for bottom pills
             ) {
-                items(viewModel.playlist) { song ->
+                items(viewModel.playlist, key = { it.id }) { song ->
                     val isSelected = selectedSongIds.contains(song.id)
                     Row(
                         modifier = Modifier
@@ -2594,25 +2507,28 @@ fun EditPlaylistScreen(viewModel: MusicViewModel) {
     val theme = viewModel.currentPalette
     val playlist = viewModel.playlistToEdit ?: return
     
-    var selectedSongIds by remember { mutableStateOf(playlist.songIds.toSet()) }
+    var selectedSongIds by remember(playlist.id) { mutableStateOf(playlist.songIds.toSet()) }
     
     BackHandler(enabled = viewModel.homeViewState == HomeViewState.EDIT_PLAYLIST) {
+        viewModel.playlistToEdit = null
         viewModel.homeViewState = HomeViewState.CATEGORY_LIST
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(theme.background)) {
+    Box(modifier = Modifier.fillMaxSize().background(theme.background).statusBarsPadding().navigationBarsPadding()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(24.dp)
+                .padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
-            Spacer(modifier = Modifier.height(32.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { viewModel.homeViewState = HomeViewState.CATEGORY_LIST }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = theme.text)
+                IconButton(onClick = {
+                    viewModel.playlistToEdit = null
+                    viewModel.homeViewState = HomeViewState.CATEGORY_LIST
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = theme.text)
                 }
                 Text("Edit Playlist", color = theme.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
             }
@@ -2625,7 +2541,7 @@ fun EditPlaylistScreen(viewModel: MusicViewModel) {
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(bottom = 140.dp) // space for bottom pills
             ) {
-                items(viewModel.playlist) { song ->
+                items(viewModel.playlist, key = { it.id }) { song ->
                     val isSelected = selectedSongIds.contains(song.id)
                     Row(
                         modifier = Modifier
@@ -2672,7 +2588,10 @@ fun EditPlaylistScreen(viewModel: MusicViewModel) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Button(
-                onClick = { viewModel.homeViewState = HomeViewState.CATEGORY_LIST },
+                onClick = {
+                    viewModel.playlistToEdit = null
+                    viewModel.homeViewState = HomeViewState.CATEGORY_LIST
+                },
                 modifier = Modifier.weight(1f).height(48.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (theme.id == "white_candy") Color(0xFF1E272E) else theme.surface,
@@ -2686,6 +2605,7 @@ fun EditPlaylistScreen(viewModel: MusicViewModel) {
             Button(
                 onClick = {
                     viewModel.updatePlaylistSongs(playlist.id, selectedSongIds.toList())
+                    viewModel.playlistToEdit = null
                     viewModel.homeViewState = HomeViewState.CATEGORY_LIST
                 },
                 modifier = Modifier.weight(1f).height(48.dp),

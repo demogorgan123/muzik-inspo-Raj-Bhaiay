@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.abs
 
 /**
  * 100% offline, low-RAM song vibe classifier tailored for Helio G35 / 2 GB RAM / Android 10.
@@ -22,7 +21,7 @@ object VibeAnalyzer {
     private val chillKeywords = listOf(
         "chill", "lofi", "lo-fi", "calm", "soft", "breeze", "rain", "sunday", "coffee",
         "sunset", "ocean", "warm", "cozy", "vibe", "smooth", "easy", "dream", "float",
-        "slow", "sunset", "beach", "mellow", "cloud", "reggae", "dub", "bossa", "downtempo"
+        "slow", "beach", "mellow", "cloud", "reggae", "dub", "bossa", "downtempo"
     )
 
     private val hypeKeywords = listOf(
@@ -61,6 +60,21 @@ object VibeAnalyzer {
         "country", "blues", "r&b", "rnb", "motown", "ballad", "leather", "tuscan",
         "legends", "greatest", "gold", "memories", "forever", "acoustic", "timeless", "car"
     )
+
+    private val chillRegexes = chillKeywords.map(::buildKeywordRegex)
+    private val hypeRegexes = hypeKeywords.map(::buildKeywordRegex)
+    private val lateNightRegexes = lateNightKeywords.map(::buildKeywordRegex)
+    private val upbeatRegexes = upbeatKeywords.map(::buildKeywordRegex)
+    private val focusRegexes = focusKeywords.map(::buildKeywordRegex)
+    private val nostalgiaRegexes = nostalgiaKeywords.map(::buildKeywordRegex)
+
+    private fun buildKeywordRegex(keyword: String): Pair<Regex, Int> {
+        val weight = if (keyword.contains(' ') || keyword.length >= 6) 3 else 2
+        val escaped = Regex.escape(keyword)
+        val prefix = if (keyword.first().isLetterOrDigit()) "\\b" else ""
+        val suffix = if (keyword.last().isLetterOrDigit()) "\\b" else ""
+        return Regex("$prefix$escaped$suffix") to weight
+    }
 
     data class CachedMeta(
         val genre: String,
@@ -169,14 +183,6 @@ object VibeAnalyzer {
         )
     }
 
-    private fun saveCachedMeta(prefs: SharedPreferences, songId: String, meta: CachedMeta) {
-        val cleanGenre = meta.genre.replace("||", " ")
-        val cleanAlbum = meta.album.replace("||", " ")
-        prefs.edit()
-            .putString("$CACHE_PREFIX$songId", "$cleanGenre||$cleanAlbum||${meta.year}||${meta.durationMs}")
-            .apply()
-    }
-
     private fun parseYear(raw: String?): Int {
         if (raw.isNullOrBlank()) return 0
         val match = Regex("(19|20)\\d{2}").find(raw)
@@ -194,23 +200,23 @@ object VibeAnalyzer {
         }.lowercase(Locale.US)
 
         val scores = mutableMapOf(
-            SongVibe.CHILL to scoreKeywords(textBlob, chillKeywords),
-            SongVibe.HYPE to scoreKeywords(textBlob, hypeKeywords),
-            SongVibe.LATE_NIGHT to scoreKeywords(textBlob, lateNightKeywords),
-            SongVibe.UPBEAT to scoreKeywords(textBlob, upbeatKeywords),
-            SongVibe.FOCUS to scoreKeywords(textBlob, focusKeywords),
-            SongVibe.NOSTALGIA to scoreKeywords(textBlob, nostalgiaKeywords)
+            SongVibe.CHILL to scoreKeywords(textBlob, chillRegexes),
+            SongVibe.HYPE to scoreKeywords(textBlob, hypeRegexes),
+            SongVibe.LATE_NIGHT to scoreKeywords(textBlob, lateNightRegexes),
+            SongVibe.UPBEAT to scoreKeywords(textBlob, upbeatRegexes),
+            SongVibe.FOCUS to scoreKeywords(textBlob, focusRegexes),
+            SongVibe.NOSTALGIA to scoreKeywords(textBlob, nostalgiaRegexes)
         )
 
         // Stronger weight for explicit embedded genre or folder matches
         val genreOrFolder = "${song.genre.orEmpty()} ${song.folderName.orEmpty()}".lowercase(Locale.US)
         if (genreOrFolder.isNotBlank()) {
-            scores[SongVibe.CHILL] = scores.getValue(SongVibe.CHILL) + scoreKeywords(genreOrFolder, chillKeywords) * 2
-            scores[SongVibe.HYPE] = scores.getValue(SongVibe.HYPE) + scoreKeywords(genreOrFolder, hypeKeywords) * 2
-            scores[SongVibe.LATE_NIGHT] = scores.getValue(SongVibe.LATE_NIGHT) + scoreKeywords(genreOrFolder, lateNightKeywords) * 2
-            scores[SongVibe.UPBEAT] = scores.getValue(SongVibe.UPBEAT) + scoreKeywords(genreOrFolder, upbeatKeywords) * 2
-            scores[SongVibe.FOCUS] = scores.getValue(SongVibe.FOCUS) + scoreKeywords(genreOrFolder, focusKeywords) * 2
-            scores[SongVibe.NOSTALGIA] = scores.getValue(SongVibe.NOSTALGIA) + scoreKeywords(genreOrFolder, nostalgiaKeywords) * 2
+            scores[SongVibe.CHILL] = scores.getValue(SongVibe.CHILL) + scoreKeywords(genreOrFolder, chillRegexes) * 2
+            scores[SongVibe.HYPE] = scores.getValue(SongVibe.HYPE) + scoreKeywords(genreOrFolder, hypeRegexes) * 2
+            scores[SongVibe.LATE_NIGHT] = scores.getValue(SongVibe.LATE_NIGHT) + scoreKeywords(genreOrFolder, lateNightRegexes) * 2
+            scores[SongVibe.UPBEAT] = scores.getValue(SongVibe.UPBEAT) + scoreKeywords(genreOrFolder, upbeatRegexes) * 2
+            scores[SongVibe.FOCUS] = scores.getValue(SongVibe.FOCUS) + scoreKeywords(genreOrFolder, focusRegexes) * 2
+            scores[SongVibe.NOSTALGIA] = scores.getValue(SongVibe.NOSTALGIA) + scoreKeywords(genreOrFolder, nostalgiaRegexes) * 2
         }
 
         // Duration heuristics (works great even for untagged microSD files)
@@ -248,20 +254,20 @@ object VibeAnalyzer {
         if (maxScore > 0) {
             val topMatches = scores.filterValues { it == maxScore }.keys.toList()
             if (topMatches.size == 1) return topMatches.first()
-            // Deterministic tie-breaker per song
-            return topMatches[abs((song.title + song.artist).hashCode()) % topMatches.size]
+            // Deterministic tie-breaker per song (mask sign bit to avoid Int.MIN_VALUE overflow)
+            return topMatches[((song.title + song.artist).hashCode() and 0x7FFFFFFF) % topMatches.size]
         }
 
         // Deterministic balanced fallback for completely untagged tracks
         val allVibes = SongVibe.entries
-        return allVibes[abs((song.title + song.artist).hashCode()) % allVibes.size]
+        return allVibes[((song.title + song.artist).hashCode() and 0x7FFFFFFF) % allVibes.size]
     }
 
-    private fun scoreKeywords(text: String, keywords: List<String>): Int {
+    private fun scoreKeywords(text: String, keywordRegexes: List<Pair<Regex, Int>>): Int {
         var score = 0
-        for (keyword in keywords) {
-            if (text.contains(keyword)) {
-                score += if (keyword.contains(' ') || keyword.length >= 6) 3 else 2
+        for ((regex, weight) in keywordRegexes) {
+            if (regex.containsMatchIn(text)) {
+                score += weight
             }
         }
         return score

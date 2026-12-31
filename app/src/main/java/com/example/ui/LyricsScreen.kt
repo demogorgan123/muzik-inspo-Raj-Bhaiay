@@ -33,13 +33,11 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,22 +60,7 @@ fun LyricsScreen(
     val currentSong = viewModel.currentSong
     val lazyListState = rememberLazyListState()
 
-    val defaultCoral = Color(0xFFEE6557)
-    val defaultLime = Color(0xFFD3E382)
-    val defaultYellow = Color(0xFFF5C754)
-    val resolvedAccentColor = remember(currentSong, theme) {
-        when (currentSong.accentColor) {
-            defaultCoral -> theme.accent1
-            defaultLime -> theme.accent2
-            defaultYellow -> theme.accent3
-            else -> {
-                val hash = (currentSong.title + currentSong.artist).hashCode()
-                val accents = listOf(theme.accent1, theme.accent2, theme.accent3, theme.accent4)
-                val index = Math.abs(hash) % accents.size
-                accents[index]
-            }
-        }
-    }
+    val resolvedAccentColor = viewModel.getSongAccentColor(currentSong)
 
     val topBarTextColor = Color.White
 
@@ -93,9 +76,23 @@ fun LyricsScreen(
         }
     }
 
-    // Handle back button to return to player
+    var showLyricsMenu by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedLines by remember { mutableStateOf(setOf<Int>()) }
+    var showSharePreview by remember { mutableStateOf(false) }
+    var selectedLyricsTextForPreview by remember { mutableStateOf<List<String>>(emptyList()) }
+    var lastTouchPosition by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+    // Handle back button gracefully across nested lyrics states
     BackHandler {
-        viewModel.currentAppScreen = AppScreen.PLAYER
+        when {
+            showSharePreview -> showSharePreview = false
+            selectionMode -> {
+                selectionMode = false
+                selectedLines = emptySet()
+            }
+            else -> viewModel.currentAppScreen = AppScreen.PLAYER
+        }
     }
 
     // Active line detection with user offset adjustment
@@ -107,8 +104,8 @@ fun LyricsScreen(
     val topPaddingPx = remember(density) { with(density) { 120.dp.toPx().toInt() } }
 
     // Auto-scroll when active line changes
-    LaunchedEffect(activeLineIndex) {
-        if (activeLineIndex >= 0) {
+    LaunchedEffect(activeLineIndex, viewModel.syncedLyricsList.size) {
+        if (activeLineIndex in viewModel.syncedLyricsList.indices) {
             val viewportHeight = lazyListState.layoutInfo.viewportSize.height
             val itemHeight = 150 // Approx pixel height of a line
             // Calculate absolute center accounting for the 120.dp top content padding
@@ -128,13 +125,6 @@ fun LyricsScreen(
             viewModel.showSaveLyricsButton = false
         }
     }
-
-    var showLyricsMenu by remember { mutableStateOf(false) }
-    var selectionMode by remember { mutableStateOf(false) }
-    var selectedLines by remember { mutableStateOf(setOf<Int>()) }
-    var showSharePreview by remember { mutableStateOf(false) }
-    var selectedLyricsTextForPreview by remember { mutableStateOf<List<String>>(emptyList()) }
-    var lastTouchPosition by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
 
     Box(
         modifier = modifier
@@ -176,34 +166,16 @@ fun LyricsScreen(
                             .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Mini Artwork
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.1f))
-                        ) {
-                            if (currentSong.artworkRes != null) {
-                                Image(
-                                    painter = painterResource(id = currentSong.artworkRes),
-                                    contentDescription = "Album Artwork",
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentScale = ContentScale.Crop
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = currentSong.title.take(1),
-                                        color = topBarTextColor,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
+                        // Mini Artwork (real local album art with initial fallback)
+                        com.example.ui.components.SongArtwork(
+                            song = currentSong,
+                            fallbackColor = resolvedAccentColor.copy(alpha = 0.45f),
+                            modifier = Modifier.size(48.dp),
+                            cornerRadius = 10.dp,
+                            sizePx = com.example.LocalArtworkCache.BUCKET_THUMB_PX,
+                            initialFontSize = 20.sp,
+                            contentDescription = "Album Artwork"
+                        )
 
                         Spacer(modifier = Modifier.width(12.dp))
 
@@ -232,10 +204,10 @@ fun LyricsScreen(
                         // Sync Offset Toggle Button
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (showSyncControls) topBarTextColor.copy(alpha = 0.25f) else topBarTextColor.copy(alpha = 0.1f))
-
                                 .clickable {
                                     viewModel.showLyricsSyncControls = !viewModel.showLyricsSyncControls
                                 },
@@ -254,6 +226,7 @@ fun LyricsScreen(
                         // Play / Pause Toggle Button
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(topBarTextColor.copy(alpha = 0.1f))
@@ -273,10 +246,10 @@ fun LyricsScreen(
                         // Chevron Down to Exit/Close
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(36.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(topBarTextColor.copy(alpha = 0.1f))
-
                                 .clickable {
                                     viewModel.currentAppScreen = AppScreen.PLAYER
                                 },
@@ -312,6 +285,8 @@ fun LyricsScreen(
                             // Decrease Offset (-0.5s)
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(topBarTextColor.copy(alpha = 0.15f))
                                     .clickable { viewModel.updateLyricsOffset(currentSong, viewModel.lyricsOffsetMs - 500L) }
@@ -326,12 +301,14 @@ fun LyricsScreen(
                                 )
                             }
 
-                            // Current Offset Info & Reset
+                            // Current Offset Info & Reset (Locale.US prevents comma decimal formatting)
                             val offsetSec = viewModel.lyricsOffsetMs / 1000f
-                            val offsetText = if (offsetSec >= 0) "+${String.format("%.1f", offsetSec)}s" else "${String.format("%.1f", offsetSec)}s"
+                            val formattedOffset = String.format(java.util.Locale.US, "%.1f", offsetSec)
+                            val offsetText = if (offsetSec >= 0) "+${formattedOffset}s" else "${formattedOffset}s"
 
                             Column(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clickable { viewModel.updateLyricsOffset(currentSong, 0L) }, // Reset on tap
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
@@ -352,6 +329,8 @@ fun LyricsScreen(
                             // Increase Offset (+0.5s)
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(topBarTextColor.copy(alpha = 0.15f))
                                     .clickable { viewModel.updateLyricsOffset(currentSong, viewModel.lyricsOffsetMs + 500L) }
@@ -494,7 +473,7 @@ fun LyricsScreen(
                     if (effectiveStyle == com.example.LyricsStyle.TYPOGRAPHIC) {
                         val activeLine = viewModel.syncedLyricsList.getOrNull(activeLineIndex)
                         if (activeLine != null) {
-                            val progress by remember(viewModel.playbackPositionMs, activeLineIndex, viewModel.lyricsOffsetMs) {
+                            val progress by remember(viewModel.playbackPositionMs, activeLineIndex, activeLine, viewModel.syncedLyricsList, viewModel.lyricsOffsetMs) {
                                 derivedStateOf {
                                     val nextLine = viewModel.syncedLyricsList.getOrNull(activeLineIndex + 1)
                                     val lineDuration = if (nextLine != null) nextLine.timeMs - activeLine.timeMs else 4000L
@@ -505,10 +484,13 @@ fun LyricsScreen(
                                 }
                             }
                             
-                            val words = remember(activeLine.text) { activeLine.text.split(" ") }
+                            val words = remember(activeLine.text) {
+                                activeLine.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                            }
                             val activeWordIndex by remember(progress, words.size) {
                                 derivedStateOf {
-                                    (progress * words.size).toInt().coerceIn(0, words.size - 1)
+                                    if (words.isEmpty()) 0
+                                    else (progress * words.size).toInt().coerceIn(0, words.size - 1)
                                 }
                             }
 
@@ -580,7 +562,7 @@ fun LyricsScreen(
                             val isActive = index == activeLineIndex && !selectionMode
                             val isSelected = selectedLines.contains(index)
 
-                            val progress by remember(viewModel.playbackPositionMs, activeLineIndex, viewModel.lyricsOffsetMs) {
+                            val progress by remember(index, line, viewModel.syncedLyricsList, viewModel.playbackPositionMs, activeLineIndex, viewModel.lyricsOffsetMs) {
                                 derivedStateOf {
                                     when {
                                         index < activeLineIndex -> 1f
@@ -599,17 +581,21 @@ fun LyricsScreen(
                                 }
                             }
 
-                            val words = remember(line.text) { line.text.split(" ") }
+                            val words = remember(line.text) {
+                                line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                            }
                             val activeWordIndex by remember(progress, words.size) {
                                 derivedStateOf {
-                                    (progress * words.size).toInt().coerceIn(0, words.size - 1)
+                                    if (words.isEmpty()) 0
+                                    else (progress * words.size).toInt().coerceIn(0, words.size - 1)
                                 }
                             }
 
-                            val clickModifier = Modifier.pointerInput(viewModel.isPlaying, selectionMode, isSelected) {
+                            val clickModifier = Modifier.pointerInput(index, line.timeMs, viewModel.lyricsOffsetMs, viewModel.isPlaying, selectionMode, isSelected) {
                                 detectTapGestures(
                                     onTap = {
                                         if (selectionMode) {
+                                            if (line.text.isBlank()) return@detectTapGestures
                                             selectedLines = if (isSelected) {
                                                 selectedLines - index
                                             } else if (selectedLines.size < 4) {
@@ -622,7 +608,7 @@ fun LyricsScreen(
                                         }
                                     },
                                     onLongPress = { _ ->
-                                        if (!viewModel.isPlaying && !selectionMode) {
+                                        if (!selectionMode) {
                                             showLyricsMenu = true
                                         }
                                     }
@@ -820,7 +806,12 @@ fun LyricsScreen(
         // Floating Anchor Box for the DropdownMenu
         Box(
             modifier = Modifier
-                .offset { androidx.compose.ui.unit.IntOffset(lastTouchPosition.x.toInt(), lastTouchPosition.y.toInt() - 100) }
+                .offset {
+                    androidx.compose.ui.unit.IntOffset(
+                        lastTouchPosition.x.toInt().coerceAtLeast(0),
+                        (lastTouchPosition.y.toInt() - 100).coerceAtLeast(0)
+                    )
+                }
         ) {
             MaterialTheme(
                 shapes = MaterialTheme.shapes.copy(extraSmall = RoundedCornerShape(16.dp)),
@@ -842,13 +833,15 @@ fun LyricsScreen(
                             selectedLines = emptySet()
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text("Delete saved lyrics", color = Color.White.copy(alpha = 0.8f), fontWeight = FontWeight.Bold) },
-                        onClick = {
-                            showLyricsMenu = false
-                            viewModel.deleteSavedLyrics()
-                        }
-                    )
+                    if (viewModel.hasSavedLyrics(currentSong)) {
+                        DropdownMenuItem(
+                            text = { Text("Delete saved lyrics", color = Color.White.copy(alpha = 0.8f), fontWeight = FontWeight.Bold) },
+                            onClick = {
+                                showLyricsMenu = false
+                                viewModel.deleteSavedLyrics()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -903,8 +896,7 @@ fun LyricsScreen(
                     onClick = {
                         selectionMode = false
                         selectedLines = emptySet()
-                    },
-                    modifier = Modifier.size(32.dp)
+                    }
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -959,6 +951,10 @@ fun SharePreviewOverlay(
             context, lines, preset.first, preset.second, aspectRatio, fontId, fontSize
         )
         if (bmp != null) {
+            if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive != true) {
+                if (!bmp.isRecycled) bmp.recycle()
+                return@LaunchedEffect
+            }
             val previous = rawBitmap
             rawBitmap = bmp
             previewBitmap = bmp.asImageBitmap()
@@ -1007,9 +1003,10 @@ fun SharePreviewOverlay(
                     .padding(32.dp),
                 contentAlignment = Alignment.Center
             ) {
-                if (previewBitmap != null) {
+                val safePreview = previewBitmap
+                if (safePreview != null) {
                     Image(
-                        bitmap = previewBitmap!!,
+                        bitmap = safePreview,
                         contentDescription = "Share Preview",
                         modifier = Modifier
                             .fillMaxSize()
@@ -1121,10 +1118,15 @@ fun SharePreviewOverlay(
                     }
                 }
                 
-                // Share Button
+                // Share Button (transfer bitmap ownership so IO compression never races with dispose recycling)
                 androidx.compose.material3.Button(
                     onClick = {
-                        rawBitmap?.let { viewModel.exportSharedBitmap(context, it) }
+                        val toShare = rawBitmap
+                        rawBitmap = null
+                        previewBitmap = null
+                        if (toShare != null && !toShare.isRecycled) {
+                            viewModel.exportSharedBitmap(context, toShare, recycleAfterExport = true)
+                        }
                         onDismiss()
                     },
                     modifier = Modifier.fillMaxWidth().height(56.dp),

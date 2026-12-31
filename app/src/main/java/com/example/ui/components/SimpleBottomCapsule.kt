@@ -96,8 +96,8 @@ fun SimpleBottomCapsule(
                 }
                 
                 // Favorite Button
-                val isFav = viewModel.currentSong?.isFavorite == true
-                IconButton(onClick = { viewModel.currentSong?.let { viewModel.toggleFavorite(it) } }) {
+                val isFav = viewModel.currentSong.isFavorite
+                IconButton(onClick = { viewModel.toggleFavorite(viewModel.currentSong) }) {
                     Icon(
                         imageVector = if (isFav) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
                         contentDescription = "Favorite",

@@ -17,10 +17,13 @@ import android.media.MediaMetadata
 class MusicService : Service() {
 
     private var mediaSession: MediaSession? = null
+    private var lastNotifSongId: String? = null
     private var lastNotifTitle: String? = null
     private var lastNotifPlaying: Boolean? = null
     private var lastNotifColor: Int? = null
+    private var lastNotifHasArt: Boolean = false
     private var currentlyPlaying: Boolean = false
+    private var isStopping: Boolean = false
 
     companion object {
         const val CHANNEL_ID = "kotlin_music_channel"
@@ -61,9 +64,7 @@ class MusicService : Service() {
 
                 override fun onStop() {
                     super.onStop()
-                    currentlyPlaying = false
-                    ServiceCompat.stopForeground(this@MusicService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    stopPlaybackAndRemoveNotification()
                 }
             })
             isActive = true
@@ -71,16 +72,45 @@ class MusicService : Service() {
         
         // Listen to state changes from the ViewModel
         MusicPlayerController.onServiceStateChanged = { song, isPlaying ->
-            currentlyPlaying = isPlaying
-            updateMediaSessionMetadata(song.title, song.artist)
-            updateMediaSessionState(isPlaying)
-            updateNotification(song, isPlaying)
+            if (!isStopping) {
+                currentlyPlaying = isPlaying
+                updateMediaSessionMetadata(song.title, song.artist)
+                updateMediaSessionState(isPlaying)
+                updateNotification(song, isPlaying)
+            }
         }
+        MusicPlayerController.onServiceStopped = {
+            stopForegroundAndClear()
+        }
+    }
+
+    private fun stopPlaybackAndRemoveNotification() {
+        if (isStopping) return
+        isStopping = true
+        currentlyPlaying = false
+        MusicPlayerController.onStop?.invoke()
+        stopForegroundAndClear()
+    }
+
+    private fun stopForegroundAndClear() {
+        isStopping = true
+        currentlyPlaying = false
+        lastNotifSongId = null
+        lastNotifTitle = null
+        lastNotifPlaying = null
+        lastNotifColor = null
+        lastNotifHasArt = false
+        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        notificationManager?.cancel(NOTIFICATION_ID)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                isStopping = false
+                val songId = intent.getStringExtra("songId")
                 val songTitle = intent.getStringExtra("title") ?: "Unknown"
                 val artist = intent.getStringExtra("artist") ?: "Unknown"
                 val accentColorInt = intent.getIntExtra("accentColor", Color.GRAY)
@@ -89,6 +119,14 @@ class MusicService : Service() {
                 
                 updateMediaSessionMetadata(songTitle, artist)
                 updateMediaSessionState(isPlaying)
+
+                val artBmp = if (!songId.isNullOrBlank()) {
+                    LocalArtworkCache.getCached(
+                        this,
+                        Song(id = songId, title = songTitle, artist = artist),
+                        LocalArtworkCache.BUCKET_THUMB_PX
+                    )
+                } else null
 
                 // Show initial notification and start foreground service with mediaPlayback type on Android 10+
                 val foregroundServiceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -96,17 +134,21 @@ class MusicService : Service() {
                 } else {
                     0
                 }
+                lastNotifSongId = songId
                 lastNotifTitle = songTitle
                 lastNotifPlaying = isPlaying
                 lastNotifColor = accentColorInt
+                lastNotifHasArt = artBmp != null
                 ServiceCompat.startForeground(
                     this,
                     NOTIFICATION_ID,
-                    buildCustomNotification(songTitle, artist, accentColorInt, isPlaying),
+                    buildCustomNotification(songTitle, artist, accentColorInt, isPlaying, artBmp),
                     foregroundServiceType
                 )
             }
             ACTION_UPDATE -> {
+                if (isStopping) return START_NOT_STICKY
+                val songId = intent.getStringExtra("songId")
                 val songTitle = intent.getStringExtra("title") ?: "Unknown"
                 val artist = intent.getStringExtra("artist") ?: "Unknown"
                 val accentColorInt = intent.getIntExtra("accentColor", Color.GRAY)
@@ -116,21 +158,32 @@ class MusicService : Service() {
                 updateMediaSessionMetadata(songTitle, artist)
                 updateMediaSessionState(isPlaying)
 
-                if (songTitle != lastNotifTitle || isPlaying != lastNotifPlaying || accentColorInt != lastNotifColor) {
+                val artBmp = if (!songId.isNullOrBlank()) {
+                    LocalArtworkCache.getCached(
+                        this,
+                        Song(id = songId, title = songTitle, artist = artist),
+                        LocalArtworkCache.BUCKET_THUMB_PX
+                    )
+                } else null
+                val hasArt = artBmp != null
+                if (songId != lastNotifSongId || songTitle != lastNotifTitle || isPlaying != lastNotifPlaying || accentColorInt != lastNotifColor || hasArt != lastNotifHasArt) {
+                    lastNotifSongId = songId
                     lastNotifTitle = songTitle
                     lastNotifPlaying = isPlaying
                     lastNotifColor = accentColorInt
+                    lastNotifHasArt = hasArt
                     val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    notificationManager.notify(NOTIFICATION_ID, buildCustomNotification(songTitle, artist, accentColorInt, isPlaying))
+                    notificationManager.notify(
+                        NOTIFICATION_ID,
+                        buildCustomNotification(songTitle, artist, accentColorInt, isPlaying, artBmp)
+                    )
                 }
             }
             ACTION_TOGGLE_PLAY_PAUSE -> {
                 MusicPlayerController.onTogglePlayPause?.invoke()
             }
             ACTION_STOP -> {
-                currentlyPlaying = false
-                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopPlaybackAndRemoveNotification()
             }
         }
         return START_NOT_STICKY
@@ -161,7 +214,8 @@ class MusicService : Service() {
     }
 
     private fun updateNotification(song: Song, isPlaying: Boolean) {
-        val colorInt = try {
+        if (isStopping) return
+        val colorInt = MusicPlayerController.getSongAccentColorInt?.invoke(song) ?: try {
             val composeColor = song.accentColor
             Color.argb(
                 (composeColor.alpha * 255).toInt(),
@@ -169,32 +223,44 @@ class MusicService : Service() {
                 (composeColor.green * 255).toInt(),
                 (composeColor.blue * 255).toInt()
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             Color.GRAY
         }
-        
-        if (song.title == lastNotifTitle && isPlaying == lastNotifPlaying && colorInt == lastNotifColor) {
+
+        val artBmp = LocalArtworkCache.getCached(this, song, LocalArtworkCache.BUCKET_THUMB_PX)
+        val hasArt = artBmp != null
+        if (song.id == lastNotifSongId && song.title == lastNotifTitle && isPlaying == lastNotifPlaying && colorInt == lastNotifColor && hasArt == lastNotifHasArt) {
             return
         }
+        lastNotifSongId = song.id
         lastNotifTitle = song.title
         lastNotifPlaying = isPlaying
         lastNotifColor = colorInt
+        lastNotifHasArt = hasArt
 
         val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.notify(NOTIFICATION_ID, buildCustomNotification(song.title, song.artist, colorInt, isPlaying))
+        notificationManager.notify(
+            NOTIFICATION_ID,
+            buildCustomNotification(song.title, song.artist, colorInt, isPlaying, artBmp)
+        )
     }
 
     private fun buildCustomNotification(
         title: String,
         artist: String,
         accentColorInt: Int,
-        isPlaying: Boolean
+        isPlaying: Boolean,
+        artworkBitmap: android.graphics.Bitmap? = null
     ): Notification {
         val collapsedView = RemoteViews(packageName, R.layout.notification_mini_capsule)
         
-        // Style exactly like our mini capsule
+        // Style exactly like our mini capsule, showing real album art when cached
         collapsedView.setTextViewText(R.id.notification_song_title, title)
-        collapsedView.setInt(R.id.notification_artwork, "setBackgroundColor", accentColorInt)
+        if (artworkBitmap != null && !artworkBitmap.isRecycled) {
+            collapsedView.setImageViewBitmap(R.id.notification_artwork, artworkBitmap)
+        } else {
+            collapsedView.setInt(R.id.notification_artwork, "setBackgroundColor", accentColorInt)
+        }
         
         // Toggle play/pause icon
         val playPauseIcon = if (isPlaying) {
@@ -277,6 +343,7 @@ class MusicService : Service() {
         mediaSession?.release()
         mediaSession = null
         MusicPlayerController.onServiceStateChanged = null
+        MusicPlayerController.onServiceStopped = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

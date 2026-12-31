@@ -1,39 +1,42 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp as floatLerp
+import com.example.LocalArtworkCache
 import com.example.Song
 import com.example.ui.theme.ColorPalette
-import kotlin.math.roundToInt
 
 @Composable
 fun ControlCapsule(
     song: Song,
     isPlaying: Boolean,
+    accentColor: Color,
     onPlayPause: () -> Unit,
     onShuffleToggle: () -> Unit,
     onRepeatToggle: () -> Unit,
@@ -50,209 +53,324 @@ fun ControlCapsule(
     theme: ColorPalette,
     onLyricsClick: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
-
+    onQueueClick: () -> Unit = {},
+    onExpandToggle: () -> Unit = {},
+    onUserInteraction: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // Interpolated values
-    val capsuleHeight = lerp(80.dp, 180.dp, transitionProgress)
-    val capsuleWidthPercent = 0.92f
-    val cornerRadius = 20.dp
-    
-    val miniAlpha = 1f - transitionProgress
-    val fullAlpha = transitionProgress
+    val clampedProgress = transitionProgress.coerceIn(0f, 1f)
+    val capsuleHeight = lerp(74.dp, 236.dp, clampedProgress)
+    val cornerRadius = 22.dp
 
-    val defaultCoral = Color(0xFFEE6557)
-    val defaultLime = Color(0xFFD3E382)
-    val defaultYellow = Color(0xFFF5C754)
-    val resolvedAccentColor = when (song.accentColor) {
-        defaultCoral -> theme.accent1
-        defaultLime -> theme.accent2
-        defaultYellow -> theme.accent3
-        else -> {
-            val hash = (song.title + song.artist).hashCode()
-            val accents = listOf(theme.accent1, theme.accent2, theme.accent3, theme.accent4)
-            val index = Math.abs(hash) % accents.size
-            accents[index]
-        }
-    }
+    val miniAlpha = (1f - clampedProgress * 1.4f).coerceIn(0f, 1f)
+    val fullAlpha = ((clampedProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+
+    // Local seek drag state prevents periodic progress updates from snapping the thumb back while dragging
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragSeekProgress by remember { mutableFloatStateOf(0f) }
+
+    // Pick crisp foreground color regardless of how light/dark the extracted album art accent is
+    val onAccent = if (accentColor.luminance() > 0.52f) Color(0xFF141414) else Color.White
+    val onAccentMuted = onAccent.copy(alpha = 0.65f)
+    val containerColor = if (theme.id == "liquid_glass") accentColor.copy(alpha = 0.86f) else accentColor
 
     Box(
         modifier = modifier
-            .fillMaxWidth(capsuleWidthPercent)
-            .height(capsuleHeight)
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(if (theme.id == "liquid_glass") resolvedAccentColor.copy(alpha = 0.8f) else resolvedAccentColor)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = cornerRadius, bottomEnd = cornerRadius))
+            .background(containerColor)
             .let {
-                if (theme.id == "liquid_glass") it.border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(cornerRadius)) else it
+                if (theme.id == "liquid_glass") {
+                    it.border(
+                        1.dp,
+                        Color.White.copy(alpha = 0.28f),
+                        RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = cornerRadius, bottomEnd = cornerRadius)
+                    )
+                } else {
+                    it
+                }
             }
-            .padding(top = 16.dp, bottom = 8.dp, start = 16.dp, end = 16.dp)
+            .navigationBarsPadding()
+            .height(capsuleHeight)
+            .padding(horizontal = 14.dp, vertical = 8.dp)
     ) {
-        // --- Full Player Controls (Visible when transitionProgress > 0) ---
-        if (transitionProgress > 0.1f) {
+        // --- Full Expandable Player Controls ---
+        if (clampedProgress > 0.1f) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(fullAlpha),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                // Seek Bar Area
+                // Header: Collapse handle + Track Title
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(onClick = onExpandToggle)
+                        .testTag("capsule_collapse_button"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SongArtwork(
+                        song = song,
+                        fallbackColor = onAccent.copy(alpha = 0.18f),
+                        modifier = Modifier.size(34.dp),
+                        cornerRadius = 8.dp,
+                        sizePx = LocalArtworkCache.BUCKET_THUMB_PX,
+                        initialFontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = song.title,
+                            color = onAccent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = song.artist,
+                            color = onAccentMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "Collapse player",
+                        tint = onAccent,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Seek Bar + Elapsed / Duration Labels
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    val safeSliderProgress = if (currentProgress.isNaN()) 0f else currentProgress.coerceIn(0f, 1f)
+                    val displayedProgress = if (isDraggingSeek) dragSeekProgress else safeSliderProgress
                     Slider(
-                        value = currentProgress,
-                        onValueChange = onSeek,
+                        value = displayedProgress,
+                        onValueChange = { value ->
+                            isDraggingSeek = true
+                            dragSeekProgress = value.coerceIn(0f, 1f)
+                            onUserInteraction()
+                        },
+                        onValueChangeFinished = {
+                            onSeek(dragSeekProgress)
+                            isDraggingSeek = false
+                            onUserInteraction()
+                        },
                         colors = SliderDefaults.colors(
-                            thumbColor = theme.background,
-                            activeTrackColor = theme.background,
-                            inactiveTrackColor = theme.background.copy(alpha = 0.2f)
+                            thumbColor = onAccent,
+                            activeTrackColor = onAccent,
+                            inactiveTrackColor = onAccent.copy(alpha = 0.25f)
                         ),
-                        modifier = Modifier.height(20.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("capsule_seek_slider")
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(currentTimeString, color = theme.background.copy(alpha = 0.6f), fontSize = 12.sp)
-                        Text(durationString, color = theme.background.copy(alpha = 0.6f), fontSize = 12.sp)
+                        Text(currentTimeString, color = onAccentMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(durationString, color = onAccentMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
-                // Middle Row: Lyrics, Prev, Play/Pause, Next, Spacer
+                // Main Transport Row: Stop, Prev, Play/Pause, Next, Queue
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { /* Lyrics */ }) {
-                        if (song.lyricsAvailable) {
-                            Icon(Icons.Default.TextSnippet, "Lyrics", tint = theme.background)
-                        }
-                    }
-                    
-                    IconButton(onClick = onPrevious) {
+                    IconButton(
+                        onClick = { onUserInteraction(); onStop() },
+                        modifier = Modifier.testTag("capsule_stop_button")
+                    ) {
                         Icon(
-                            Icons.Default.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = theme.background,
-                            modifier = Modifier.size(32.dp)
+                            Icons.Default.Stop,
+                            contentDescription = "Stop",
+                            tint = onAccent,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
 
-                    // Main Play/Pause
+                    IconButton(
+                        onClick = { onUserInteraction(); onPrevious() },
+                        modifier = Modifier.testTag("capsule_prev_button")
+                    ) {
+                        Icon(
+                            Icons.Default.SkipPrevious,
+                            contentDescription = "Previous",
+                            tint = onAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(28.dp))
-                            .background(theme.background),
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(onAccent),
                         contentAlignment = Alignment.Center
                     ) {
-                        IconButton(onClick = onPlayPause) {
+                        IconButton(
+                            onClick = { onUserInteraction(); onPlayPause() },
+                            modifier = Modifier.testTag("capsule_play_pause_button")
+                        ) {
                             Icon(
                                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pause",
-                                tint = theme.text,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = accentColor,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
                     }
 
-                    IconButton(onClick = onNext) {
+                    IconButton(
+                        onClick = { onUserInteraction(); onNext() },
+                        modifier = Modifier.testTag("capsule_next_button")
+                    ) {
                         Icon(
                             Icons.Default.SkipNext,
                             contentDescription = "Next",
-                            tint = theme.background,
-                            modifier = Modifier.size(32.dp)
+                            tint = onAccent,
+                            modifier = Modifier.size(30.dp)
                         )
                     }
 
-                    IconButton(onClick = onStop) {
+                    IconButton(
+                        onClick = { onUserInteraction(); onQueueClick() },
+                        modifier = Modifier.testTag("capsule_queue_button")
+                    ) {
                         Icon(
-                            Icons.Default.Stop,
-                            contentDescription = "Stop",
-                            tint = theme.background,
-                            modifier = Modifier.size(28.dp)
+                            Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = "Play queue",
+                            tint = onAccent,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
 
-                // Bottom Row: Like, Repeat, Shuffle, More
+                // Utility Row: Favorite, Repeat, Shuffle, Lyrics
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onToggleFavorite) {
+                    IconButton(
+                        onClick = { onUserInteraction(); onToggleFavorite() },
+                        modifier = Modifier.testTag("capsule_favorite_button")
+                    ) {
                         Icon(
                             imageVector = if (song.isFavorite) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Like",
-                            tint = if (song.isFavorite) theme.accent1 else theme.background.copy(alpha = 0.5f)
-                        )
-                    }
-                    IconButton(onClick = onRepeatToggle) {
-                        Icon(
-                            Icons.Default.Repeat, 
-                            "Repeat", 
-                            tint = if (repeatEnabled) theme.background else theme.background.copy(alpha = 0.5f)
-                        )
-                    }
-                    IconButton(onClick = onShuffleToggle) {
-                        Icon(
-                            Icons.Default.Shuffle, 
-                            "Shuffle", 
-                            tint = if (shuffleEnabled) theme.background else theme.background.copy(alpha = 0.5f)
+                            contentDescription = "Favorite",
+                            tint = if (song.isFavorite) onAccent else onAccentMuted,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     IconButton(
-                        onClick = onLyricsClick
+                        onClick = { onUserInteraction(); onRepeatToggle() },
+                        modifier = Modifier.testTag("capsule_repeat_button")
                     ) {
-                        Icon(Icons.Default.Lyrics, "Lyrics", tint = theme.background.copy(alpha = 0.5f))
+                        Icon(
+                            Icons.Default.Repeat,
+                            contentDescription = "Repeat",
+                            tint = if (repeatEnabled) onAccent else onAccentMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onUserInteraction(); onShuffleToggle() },
+                        modifier = Modifier.testTag("capsule_shuffle_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = "Shuffle",
+                            tint = if (shuffleEnabled) onAccent else onAccentMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onUserInteraction(); onLyricsClick() },
+                        modifier = Modifier.testTag("capsule_lyrics_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Lyrics,
+                            contentDescription = "Lyrics",
+                            tint = if (song.lyricsAvailable) onAccent else onAccentMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }
         }
 
-        // --- Mini Player Controls (Visible when transitionProgress < 1) ---
-        if (transitionProgress < 0.9f) {
+        // --- Compact Mini Capsule Row ---
+        if (clampedProgress < 0.85f) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .alpha(miniAlpha),
+                    .alpha(miniAlpha)
+                    .clickable(onClick = onExpandToggle)
+                    .testTag("capsule_expand_bar"),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Mini Artwork
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(theme.background)
+                SongArtwork(
+                    song = song,
+                    fallbackColor = onAccent.copy(alpha = 0.2f),
+                    modifier = Modifier.size(46.dp),
+                    cornerRadius = 10.dp,
+                    sizePx = LocalArtworkCache.BUCKET_THUMB_PX,
+                    initialFontSize = 18.sp
                 )
-                
+
                 Spacer(modifier = Modifier.width(12.dp))
-                
+
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = song.title,
-                        color = theme.background,
+                        color = onAccent,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        maxLines = 2,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "$currentTimeString / $durationString • ${song.artist}",
+                        color = onAccentMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                IconButton(onClick = onStop) {
+                IconButton(
+                    onClick = onQueueClick,
+                    modifier = Modifier.testTag("mini_capsule_queue_button")
+                ) {
                     Icon(
-                        Icons.Default.Stop,
-                        contentDescription = "Stop",
-                        tint = theme.background
+                        Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = "Play queue",
+                        tint = onAccent,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
 
-                IconButton(onClick = onPlayPause) {
+                IconButton(
+                    onClick = onPlayPause,
+                    modifier = Modifier.testTag("mini_capsule_play_pause_button")
+                ) {
                     Icon(
                         if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "Play/Pause",
-                        tint = theme.background
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = onAccent,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }

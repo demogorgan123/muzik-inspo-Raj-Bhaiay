@@ -21,6 +21,7 @@ data class Song(
     var afternoonPlayCount: Int = 0,
     val categories: List<String> = emptyList(),
     val album: String? = null,
+    val albumId: Long? = null,
     val folderName: String? = null,
     val durationMs: Long = 0L,
     val genre: String? = null,

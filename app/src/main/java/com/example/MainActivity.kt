@@ -97,7 +97,8 @@ class MainActivity : ComponentActivity() {
             val view = LocalView.current
             if (!view.isInEditMode) {
                 SideEffect {
-                    val window = (view.context as Activity).window
+                    val activity = view.context.findActivity() ?: return@SideEffect
+                    val window = activity.window
                     WindowCompat.setDecorFitsSystemWindows(window, false)
                     @Suppress("DEPRECATION")
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -111,14 +112,19 @@ class MainActivity : ComponentActivity() {
                     val insetsController = WindowCompat.getInsetsController(window, view)
                     insetsController.isAppearanceLightStatusBars = isLight
                     insetsController.isAppearanceLightNavigationBars = isLight
-                    insetsController.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                    insetsController.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
-                    
+
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
                         window.attributes = window.attributes.apply {
                             layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                         }
                     }
+                }
+            }
+
+            // Ensure foreground service starts whenever playback is active from ANY screen (Home, Player, or Lyrics)
+            LaunchedEffect(viewModel.currentSong.id, viewModel.isPlaying) {
+                if (viewModel.isPlaying) {
+                    viewModel.startForegroundService(this@MainActivity)
                 }
             }
 
@@ -152,6 +158,13 @@ class MainActivity : ComponentActivity() {
                                 LyricsScreen(viewModel = viewModel)
                             }
                         }
+
+                        if (viewModel.showQueueSheet) {
+                            com.example.ui.components.QueueBottomSheet(
+                                viewModel = viewModel,
+                                onDismiss = { viewModel.showQueueSheet = false }
+                            )
+                        }
                     }
                 }
             }
@@ -170,10 +183,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            LocalArtworkCache.clearMemory()
+        }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
             // Hint GC when low-RAM Android 10 devices hit critical memory pressure
             Runtime.getRuntime().gc()
         }
     }
+}
+
+private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 

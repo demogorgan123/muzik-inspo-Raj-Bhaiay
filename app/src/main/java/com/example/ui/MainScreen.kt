@@ -41,7 +41,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,7 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -115,21 +116,23 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
 
     val currentSongIndex = playlist.indexOfFirst { it.id == currentSong.id }.coerceAtLeast(0)
 
-    // Cards wheel always starts centered on the current song
-    val cardsInitialPage = remember { 5000 * playlist.size + currentSongIndex }
-    val cardsLazyListState = remember { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = cardsInitialPage) }
+    // Cards wheel always starts centered on the current song for the active queue size
+    val cardsInitialPage = remember(playlist.size) { 5000 * playlist.size + currentSongIndex }
+    val cardsLazyListState = remember(playlist.size) { androidx.compose.foundation.lazy.LazyListState(firstVisibleItemIndex = cardsInitialPage) }
     val coroutineScope = rememberCoroutineScope()
 
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    // Shake Detector for Cards Player Screen
-    androidx.compose.runtime.DisposableEffect(viewModel.currentAppScreen, viewModel.playerState, viewModel.shakeToShuffleEnabled) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    // Shake Detector for Cards Player Screen (unregisters immediately on ON_PAUSE to save battery)
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, viewModel.currentAppScreen, viewModel.playerState, viewModel.shakeToShuffleEnabled) {
         if (viewModel.shakeToShuffleEnabled && viewModel.currentAppScreen == AppScreen.PLAYER && viewModel.playerState == PlayerState.CARDS) {
-            val sensorManager = context.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager
-            val accelerometer = sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
+            val sensorManager = context.getSystemService(android.content.Context.SENSOR_SERVICE) as? android.hardware.SensorManager
+            val accelerometer = sensorManager?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER)
             
-            if (accelerometer != null) {
-                val startTime = System.currentTimeMillis()
+            if (sensorManager != null && accelerometer != null) {
+                var startTime = System.currentTimeMillis()
                 var lastShakeTime = 0L
                 val listener = object : android.hardware.SensorEventListener {
                     override fun onSensorChanged(event: android.hardware.SensorEvent) {
@@ -152,12 +155,11 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                             // Debounce shakes to 2.0 seconds to prevent rapid double-skips
                             if (now - lastShakeTime > 2000L) {
                                 lastShakeTime = now
-                                val currentPlaylist = viewModel.playlist
-                                if (currentPlaylist.isNotEmpty()) {
-                                    val otherSongs = currentPlaylist.filter { it.id != viewModel.currentSong.id }
-                                    val targetSong = if (otherSongs.isNotEmpty()) otherSongs.random() else currentPlaylist.firstOrNull()
+                                val activeQueue = if (viewModel.currentPlaybackQueue.isNotEmpty()) viewModel.currentPlaybackQueue else viewModel.playlist
+                                if (activeQueue.isNotEmpty()) {
+                                    val otherSongs = activeQueue.filter { it.id != viewModel.currentSong.id }
+                                    val targetSong = if (otherSongs.isNotEmpty()) otherSongs.random() else activeQueue.firstOrNull()
                                     if (targetSong != null) {
-                                        // Use selectSong instead of playSong to keep UI and play state synchronized!
                                         viewModel.selectSong(targetSong)
                                     }
                                 }
@@ -167,11 +169,37 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                     
                     override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {}
                 }
-                
-                sensorManager.registerListener(listener, accelerometer, android.hardware.SensorManager.SENSOR_DELAY_UI)
+
+                var isRegistered = false
+                fun registerSensor() {
+                    if (!isRegistered) {
+                        startTime = System.currentTimeMillis()
+                        sensorManager.registerListener(listener, accelerometer, android.hardware.SensorManager.SENSOR_DELAY_UI)
+                        isRegistered = true
+                    }
+                }
+                fun unregisterSensor() {
+                    if (isRegistered) {
+                        sensorManager.unregisterListener(listener)
+                        isRegistered = false
+                    }
+                }
+
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    when (event) {
+                        androidx.lifecycle.Lifecycle.Event.ON_RESUME -> registerSensor()
+                        androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> unregisterSensor()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+                    registerSensor()
+                }
                 
                 onDispose {
-                    sensorManager.unregisterListener(listener)
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    unregisterSensor()
                 }
             } else {
                 onDispose {}
@@ -235,25 +263,11 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
 
     // Floating overlay service lifecycle observer removed
 
-    // Auto-request permissions and scan on first launch
-    LaunchedEffect(Unit) {
-        val ungrantedPermissions = permissionsToRequest.filter { permission ->
-            androidx.core.content.ContextCompat.checkSelfPermission(
-                context,
-                permission
-            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+    var hasPromptedNotifications by remember { mutableStateOf(false) }
 
-        if (ungrantedPermissions.isEmpty()) {
-            viewModel.loadSongsFromStorage(context)
-        } else {
-            permissionsLauncher.launch(ungrantedPermissions.toTypedArray())
-        }
-    }
-
-    // Start or update Foreground Notification Service whenever playback is active, requesting notification permission if needed
-    LaunchedEffect(currentSong, isPlaying) {
-        if (isPlaying) {
+    // Check notification permission once per session when playback starts (audio permission is requested once in MainActivity)
+    LaunchedEffect(isPlaying) {
+        if (isPlaying && !hasPromptedNotifications) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
                 val hasNotificationPermission = androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
@@ -261,31 +275,23 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                 ) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 
                 if (!hasNotificationPermission) {
+                    hasPromptedNotifications = true
                     permissionsLauncher.launch(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS))
                 }
             } else {
-                // On older APIs, check if they disabled notifications in Settings and show rationale
-                val notificationManager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-                val areNotificationsEnabled = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                // On older APIs, warn once per session if notifications were disabled in Settings
+                val notificationManager = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                val areNotificationsEnabled = if (notificationManager != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
                     notificationManager.areNotificationsEnabled()
                 } else {
                     true
                 }
                 if (!areNotificationsEnabled) {
+                    hasPromptedNotifications = true
                     showSettingsDialog = true
                 }
             }
-
-            // Start floating service if enabled
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                if (android.provider.Settings.canDrawOverlays(context)) {
-                    viewModel.startFloatingService(context)
-                }
-            } else {
-                viewModel.startFloatingService(context)
-            }
         }
-        viewModel.startForegroundService(context)
     }
 
 
@@ -413,8 +419,9 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                 val firstVisibleOffset = cardsLazyListState.firstVisibleItemScrollOffset.toFloat()
                 val itemSizeDp = if (viewModel.cardMode == CardMode.WHEEL) (300.dp + 16.dp) else 96.dp // 300dp width + 16dp spacing
                 val itemSizePx = with(density) { itemSizeDp.toPx() }
+                if (itemSizePx <= 0f || playlist.isEmpty()) return@LaunchedEffect
                 val cardsScrollPosition = firstVisibleIndex.toFloat() + firstVisibleOffset / itemSizePx
-                val nearestIndex = (cardsScrollPosition + 0.5f).toInt()
+                val nearestIndex = (cardsScrollPosition + 0.5f).toInt().coerceAtLeast(0)
 
                 try {
                     isProgrammaticScrollActive = true
@@ -426,12 +433,14 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                 }
 
                 if (playlist.isNotEmpty()) {
-                    val activeIndex = nearestIndex % playlist.size
+                    val activeIndex = Math.floorMod(nearestIndex, playlist.size)
                     val selectedSong = playlist[activeIndex]
-                    if (viewModel.currentSong != selectedSong) {
-                        viewModel.currentSong = selectedSong
+                    if (viewModel.currentSong.id != selectedSong.id) {
                         if (viewModel.isPlaying) {
-                            viewModel.playSong(selectedSong)
+                            viewModel.selectSong(selectedSong)
+                        } else {
+                            viewModel.currentSong = selectedSong
+                            viewModel.fetchLyrics(selectedSong)
                         }
                     }
                 }
@@ -572,13 +581,12 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                                         .width(itemWidthDp)
                                                         .fillMaxHeight()
                                                 ) {
-                                                    Box(
+                                                    com.example.ui.components.SongArtwork(
+                                                        song = song,
+                                                        fallbackColor = viewModel.getSongAccentColor(song),
                                                         modifier = Modifier
                                                             .size(itemWidthDp)
                                                             .align(Alignment.CenterStart)
-                                                            .clip(RoundedCornerShape(2.dp))
-                                                            .border(1.dp, Color.Black.copy(alpha = 0.08f), RoundedCornerShape(2.dp))
-                                                            .background(viewModel.getSongAccentColor(song))
                                                             .clickable {
                                                                 if (song.id == currentSong.id && viewModel.playerState == PlayerState.CARDS) {
                                                                     viewModel.playerState = PlayerState.IMMERSIVE
@@ -588,16 +596,12 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                                                         cardsLazyListState.animateScrollToItem(page)
                                                                     }
                                                                 }
-                                                            }
-                                                    ) {
-                                                        Text(
-                                                            text = song.title.take(1).uppercase(),
-                                                            color = Color.White.copy(alpha = 0.5f),
-                                                            fontSize = 140.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            modifier = Modifier.align(Alignment.Center)
-                                                        )
-                                                    }
+                                                            },
+                                                        cornerRadius = 16.dp,
+                                                        sizePx = com.example.LocalArtworkCache.BUCKET_CARD_PX,
+                                                        initialFontSize = 120.sp,
+                                                        showBorder = true
+                                                    )
                                                 }
                                             }
                                         }
@@ -631,7 +635,11 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                                         .align(Alignment.CenterStart)
                                                         .graphicsLayer {
                                                             val scrollPosPx = cardsLazyListState.firstVisibleItemScrollOffset.toFloat()
-                                                            val scrollPos = cardsLazyListState.firstVisibleItemIndex.toFloat() + scrollPosPx / itemHeightPx
+                                                            val scrollPos = if (itemHeightPx > 0f) {
+                                                                cardsLazyListState.firstVisibleItemIndex.toFloat() + scrollPosPx / itemHeightPx
+                                                            } else {
+                                                                cardsLazyListState.firstVisibleItemIndex.toFloat()
+                                                            }
                                                             val pageOffset = page.toFloat() - scrollPos
 
                                                             this.translationX = 24.dp.toPx()
@@ -684,21 +692,16 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                                                 overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
-                                                        Box(
+                                                        com.example.ui.components.SongArtwork(
+                                                            song = song,
+                                                            fallbackColor = viewModel.getSongAccentColor(song),
                                                             modifier = Modifier
                                                                 .padding(end = 12.dp)
-                                                                .size(64.dp)
-                                                                .clip(RoundedCornerShape(12.dp))
-                                                                .background(viewModel.getSongAccentColor(song)),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            Text(
-                                                                text = song.title.take(1).uppercase(),
-                                                                color = Color.White.copy(alpha = 0.5f),
-                                                                fontSize = 32.sp,
-                                                                fontWeight = FontWeight.Black
-                                                            )
-                                                        }
+                                                                .size(64.dp),
+                                                            cornerRadius = 12.dp,
+                                                            sizePx = com.example.LocalArtworkCache.BUCKET_THUMB_PX,
+                                                            initialFontSize = 28.sp
+                                                        )
                                                     }
                                                     }
                                                 }
@@ -761,7 +764,7 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(42.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(theme.surface)
                                             .let {
@@ -774,7 +777,7 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                             Text("Repeat", color = theme.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Icon(
-                                                imageVector = androidx.compose.material.icons.Icons.Default.Refresh,
+                                                imageVector = Icons.Default.Repeat,
                                                 contentDescription = "Repeat",
                                                 tint = if (viewModel.repeatEnabled) activeAccent else theme.text,
                                                 modifier = Modifier.size(16.dp)
@@ -784,7 +787,7 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(42.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(lyricsBg)
                                             .let {
@@ -807,9 +810,33 @@ fun MainScreen(viewModel: MusicViewModel = viewModel()) {
                     )
                     Spacer(modifier = Modifier.height(mainBeltHeight)) // The black belt
 
-                    // 4. Bottom White Capsule
-                    com.example.ui.components.SimpleBottomCapsule(
-                        viewModel = viewModel
+                    // 4. Full Expandable Control Capsule
+                    ControlCapsule(
+                        song = currentSong,
+                        isPlaying = isPlaying,
+                        accentColor = viewModel.getSongAccentColor(currentSong),
+                        onPlayPause = { viewModel.togglePlayPause() },
+                        onShuffleToggle = { viewModel.shuffleEnabled = !viewModel.shuffleEnabled },
+                        onRepeatToggle = { viewModel.repeatEnabled = !viewModel.repeatEnabled },
+                        onNext = { viewModel.nextSong() },
+                        onPrevious = { viewModel.previousSong() },
+                        onStop = { viewModel.stopSong() },
+                        shuffleEnabled = viewModel.shuffleEnabled,
+                        repeatEnabled = viewModel.repeatEnabled,
+                        transitionProgress = capsuleExpansionProgress,
+                        currentProgress = viewModel.currentProgress,
+                        currentTimeString = viewModel.currentTimeString,
+                        durationString = viewModel.durationString,
+                        onSeek = { viewModel.seekTo(it) },
+                        theme = theme,
+                        onLyricsClick = { viewModel.currentAppScreen = AppScreen.LYRICS },
+                        onToggleFavorite = { viewModel.toggleFavorite(currentSong) },
+                        onQueueClick = { viewModel.showQueueSheet = true },
+                        onExpandToggle = {
+                            if (viewModel.isCapsuleExpanded) viewModel.collapseCapsule()
+                            else viewModel.expandCapsule()
+                        },
+                        onUserInteraction = { viewModel.resetCollapseTimer() }
                     )
                 }
             }
@@ -897,8 +924,9 @@ fun ImmersivePlayerView(
     BackHandler(onBack = onBack)
     
     // Smoothly scroll the carousel when the track changes system-wide
-    LaunchedEffect(currentSong) {
-        val targetIdx = playlist.indexOfFirst { it.id == currentSong.id }.coerceAtLeast(0)
+    LaunchedEffect(currentSong, playlist.size) {
+        if (playlist.isEmpty()) return@LaunchedEffect
+        val targetIdx = playlist.indexOfFirst { it.id == currentSong.id }.coerceIn(0, playlist.size - 1)
         if (pagerState.currentPage != targetIdx) {
             pagerState.animateScrollToPage(targetIdx)
         }
@@ -991,7 +1019,7 @@ fun ImmersivePlayerView(
                 pageSpacing = 24.dp,
                 verticalAlignment = Alignment.CenterVertically
             ) { page ->
-                val song = playlist[page]
+                val song = playlist.getOrNull(page) ?: return@HorizontalPager
                 val isCurrent = song.id == currentSong.id
                 Column(
                     modifier = Modifier
@@ -1127,6 +1155,7 @@ fun ImmersivePlayerView(
                 // Prev/Rewind Button
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(38.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(theme.background)
@@ -1144,6 +1173,7 @@ fun ImmersivePlayerView(
                 // Play/Pause button
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(38.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(viewModel.getSongAccentColor(currentSong))
@@ -1161,6 +1191,7 @@ fun ImmersivePlayerView(
                 // Next Button
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(38.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(theme.background)
@@ -1172,6 +1203,24 @@ fun ImmersivePlayerView(
                         contentDescription = "Next",
                         tint = theme.text,
                         modifier = Modifier.size(24.dp)
+                    )
+                }
+
+                // Queue Button
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(theme.background)
+                        .clickable { viewModel.showQueueSheet = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                        contentDescription = "Play queue",
+                        tint = theme.text,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -1252,9 +1301,11 @@ fun AudioCassetteTape(
                     .align(Alignment.TopStart),
                 contentAlignment = Alignment.Center
             ) {
+                val badgeBg = if (isGlass) theme.accent1.copy(alpha = 0.3f) else accentColor
+                val badgeFg = if (!isGlass && badgeBg.luminance() > 0.55f) Color(0xFF141414) else Color.White
                 Text(
                     text = "A",
-                    color = Color.White,
+                    color = badgeFg,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
